@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   ArrowLeft,
-  FileSpreadsheet,
+  Calculator,
   AlertCircle,
   Clock,
   TrendingUp,
@@ -25,7 +25,16 @@ import {
   formatShowDateFull,
   relativeShowDate,
 } from "@/lib/format";
-import type { Bonus } from "@/db/schema";
+import type { Bonus, Recoup } from "@/db/schema";
+
+const RECOUP_LABELS: Record<Recoup["category"], string> = {
+  marketing: "Marketing",
+  hospitality_overage: "Hospitality overage",
+  production_overage: "Production overage",
+  prior_advance: "Prior advance",
+  damages: "Damages",
+  other: "Other",
+};
 
 const COMP_LABELS: Record<string, string> = {
   artist_gl: "Artist guest list",
@@ -56,6 +65,7 @@ export default async function ShowDetailPage({
     ticketSales,
     expenses,
     comps,
+    recoups,
   } = data;
 
   const grossSoFar = ticketSales.reduce((sum, t) => sum + t.gross, 0);
@@ -121,7 +131,7 @@ export default async function ShowDetailPage({
           </div>
           <Link href={`/shows/${show.id}/settle`} className="mt-6 shrink-0">
             <Button variant="brand" size="lg">
-              <FileSpreadsheet className="h-4 w-4" />
+              <Calculator className="h-4 w-4" />
               {settlement ? "View settlement" : "Settle show"}
             </Button>
           </Link>
@@ -155,7 +165,7 @@ export default async function ShowDetailPage({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mt-2">
           {/* Deal terms */}
-          <Card className="md:col-span-2">
+          <Card id="deal-terms" className="md:col-span-2 scroll-mt-24">
             <CardHeader>
               <div>
                 <CardTitle>Deal terms</CardTitle>
@@ -297,7 +307,7 @@ export default async function ShowDetailPage({
           </Card>
 
           {/* Box office */}
-          <Card>
+          <Card id="box-office" className="scroll-mt-24">
             <CardHeader>
               <CardTitle>Box office</CardTitle>
               <CardDescription>From integrated ticketing.</CardDescription>
@@ -401,8 +411,37 @@ export default async function ShowDetailPage({
             </CardContent>
           </Card>
 
+          {recoups.length > 0 && (
+            <Card id="recoups" className="md:col-span-3 scroll-mt-24">
+              <CardHeader>
+                <CardTitle>Recoups</CardTitle>
+                <CardDescription>
+                  Venue costs taken off the top before artist payment.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="divide-y divide-ink-100/80">
+                {recoups.map((r) => (
+                  <div
+                    key={r.id}
+                    className="py-3 flex items-baseline justify-between gap-4"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px] text-ink-900">{r.label}</div>
+                      <div className="text-[11.5px] text-ink-400 mt-0.5">
+                        {RECOUP_LABELS[r.category]}
+                      </div>
+                    </div>
+                    <div className="text-[13.5px] font-mono tabular text-ink-900">
+                      {formatMoney(r.amount)}
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
           {/* Expenses */}
-          <Card className="md:col-span-3">
+          <Card id="expenses" className="md:col-span-3 scroll-mt-24">
             <CardHeader>
               <div>
                 <CardTitle>Expenses</CardTitle>

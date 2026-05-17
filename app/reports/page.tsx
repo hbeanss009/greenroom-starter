@@ -45,7 +45,7 @@ export default async function ReportsPage() {
     (r.settlementStatus.signed ?? 0) +
     (r.settlementStatus.finalized ?? 0);
 
-  const unsupportedPct = (100 - r.inAppToolUsageRate * 100).toFixed(0);
+  const inAppPct = (r.inAppToolUsageRate * 100).toFixed(0);
   const disputedPct = (r.disputedRate * 100).toFixed(1);
 
   return (
@@ -96,36 +96,35 @@ export default async function ReportsPage() {
         <Stat label="Paid to artists" value={formatMoneyCompact(r.totalToArtists)} mono />
       </div>
 
-      {/* Settlement craft gap — THE visual anchor */}
+      {/* Settlement overview — THE visual anchor */}
       <div className="mb-16">
         <h2
           className="font-display text-[28px] font-medium text-ink-900 mb-8"
           style={{ letterSpacing: "-0.02em" }}
         >
-          Settlement craft gap
+          Settlement overview
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="relative overflow-hidden rounded-xl border border-amber-200/60 bg-gradient-to-br from-amber-50/50 to-canvas p-8">
-            <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-amber-300 to-amber-700" />
-            <div className="absolute -bottom-8 -right-8 w-32 h-32 bg-amber-100/30 rounded-full blur-2xl" />
+          <div className="relative overflow-hidden rounded-xl border border-brand-200/60 bg-gradient-to-br from-brand-50/50 to-canvas p-8">
+            <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-brand-300 to-brand-700" />
+            <div className="absolute -bottom-8 -right-8 w-32 h-32 bg-brand-100/30 rounded-full blur-2xl" />
             <div className="relative">
-              <div className="eyebrow text-[10px] text-amber-800 mb-3">
-                Deals unsupported by tool
+              <div className="eyebrow text-[10px] text-brand-800 mb-3">
+                Deals settled in-app
               </div>
               <div
-                className="text-[64px] font-mono tabular font-bold text-amber-800 leading-none"
+                className="text-[64px] font-mono tabular font-bold text-brand-800 leading-none"
                 style={{ letterSpacing: "-0.03em" }}
               >
-                {unsupportedPct}%
+                {inAppPct}%
               </div>
               <p className="text-[12.5px] text-ink-600 mt-4 leading-relaxed max-w-sm">
-                At The Crescent, {unsupportedPct}% of deals — Vs deals, % of net, and
-                door deals — are deal types the in-app tool can&apos;t settle.
-                Across all customers, only about 18% actively use the tool at all.
+                {inAppPct}% of past shows at The Crescent use deal types the
+                in-app settlement calculator supports — flat, % of gross, % of
+                net, vs, and door.
               </p>
             </div>
-          </div>
-          <div className="relative overflow-hidden rounded-xl border border-rose-200/60 bg-gradient-to-br from-rose-50/40 to-canvas p-8">
+          </div>          <div className="relative overflow-hidden rounded-xl border border-rose-200/60 bg-gradient-to-br from-rose-50/40 to-canvas p-8">
             <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-rose-300 to-rose-700" />
             <div className="absolute -bottom-8 -right-8 w-32 h-32 bg-rose-100/30 rounded-full blur-2xl" />
             <div className="relative">
@@ -332,8 +331,6 @@ export default async function ReportsPage() {
           <CardContent>
             <div className="space-y-[6px]">
               {dealMix.map(({ type, count, pct }) => {
-                const supported =
-                  type === "flat" || type === "percentage_of_gross";
                 const maxCount = Math.max(...dealMix.map((d) => d.count));
                 const barWidth = maxCount > 0 ? (count / maxCount) * 100 : 0;
                 const friendly: Record<string, string> = {
@@ -352,9 +349,7 @@ export default async function ReportsPage() {
                     </div>
                     <div className="flex-1 flex items-center gap-2">
                       <div
-                        className={`h-7 rounded-[4px] flex items-center min-w-[28px] ${
-                          supported ? "bg-brand-700/90" : "bg-amber-500/90"
-                        }`}
+                        className="h-7 rounded-[4px] flex items-center min-w-[28px] bg-brand-700/90"
                         style={{ width: `${Math.max(barWidth, 3)}%` }}
                       >
                         <span className="text-[11px] font-mono tabular font-medium text-white px-2">
@@ -365,15 +360,7 @@ export default async function ReportsPage() {
                         <span className="text-[11px] font-mono tabular text-ink-400">
                           {(pct * 100).toFixed(0)}%
                         </span>
-                        {supported ? (
-                          <span className="text-[9px] text-brand-700 uppercase tracking-[0.08em] font-semibold">
-                            in tool
-                          </span>
-                        ) : (
-                          <span className="text-[9px] text-amber-700 uppercase tracking-[0.08em] font-semibold">
-                            spreadsheet
-                          </span>
-                        )}
+
                       </div>
                     </div>
                   </div>

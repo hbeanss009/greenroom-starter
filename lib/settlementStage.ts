@@ -94,17 +94,94 @@ export function nextStages(stage: SettlementStage): SettlementStage[] {
   }
 }
 
+/** Stakeholder sign-off timestamps (falls back to legacy fields when unset). */
+export function stakeholderTimestamps(s: Settlement) {
+  const agent = s.agentReviewedAt ?? s.reviewStartedAt;
+  const owner = s.ownerSignedAt ?? s.finalizedAt ?? s.signedAt;
+  let tourManager = s.tourManagerSignedAt;
+  if (!tourManager && agent && owner) {
+    tourManager = new Date(
+      Math.round((agent.getTime() + owner.getTime()) / 2),
+    );
+  } else if (!tourManager) {
+    tourManager = s.signedAt;
+  }
+  return { agent, tourManager, owner };
+}
+
+export type LifecycleDisplayStage = {
+  key: string;
+  label: string;
+  sublabel?: string;
+  timestamp?: Date | null;
+};
+
+/** Ordered lifecycle steps shown on the settle page. */
+export function lifecycleDisplayStages(s: Settlement): LifecycleDisplayStage[] {
+  const ts = stakeholderTimestamps(s);
+  return [
+    { key: "draft", label: "Drafted", timestamp: s.draftedAt },
+    { key: "submitted", label: "Submitted", timestamp: s.submittedAt },
+    {
+      key: "agent",
+      label: "Reviewed",
+      sublabel: "by agent",
+      timestamp: ts.agent,
+    },
+    {
+      key: "tour_manager",
+      label: "Signed off",
+      sublabel: "by tour manager",
+      timestamp: ts.tourManager,
+    },
+    {
+      key: "owner",
+      label: "Signed off",
+      sublabel: "by owner",
+      timestamp: ts.owner,
+    },
+    { key: "paid", label: "Paid", timestamp: s.paidAt },
+  ];
+}
+
+/** Current step index for the lifecycle bar (0–5). */
+export function lifecycleCurrentIndex(s: Settlement): number {
+  const ts = stakeholderTimestamps(s);
+  switch (s.status) {
+    case "draft":
+      return 0;
+    case "submitted":
+      return 1;
+    case "in_review":
+      return 2;
+    case "disputed":
+    case "revised":
+      if (!ts.agent) return 2;
+      if (!ts.tourManager) return 3;
+      return 4;
+    case "signed":
+    case "finalized":
+      return 4;
+    case "paid":
+      return 5;
+    case "voided":
+      return 0;
+    default:
+      return 0;
+  }
+}
+
 /** Returns the stages this settlement has been through, in order, with timestamps. */
 export function stageHistory(s: Settlement) {
   const history: { stage: SettlementStage; at: Date }[] = [];
+  const ts = stakeholderTimestamps(s);
   if (s.draftedAt) history.push({ stage: "draft", at: s.draftedAt });
   if (s.submittedAt) history.push({ stage: "submitted", at: s.submittedAt });
-  if (s.reviewStartedAt)
-    history.push({ stage: "in_review", at: s.reviewStartedAt });
+  if (ts.agent) history.push({ stage: "in_review", at: ts.agent });
   if (s.disputedAt) history.push({ stage: "disputed", at: s.disputedAt });
   if (s.revisedAt) history.push({ stage: "revised", at: s.revisedAt });
-  if (s.signedAt) history.push({ stage: "signed", at: s.signedAt });
-  if (s.finalizedAt) history.push({ stage: "finalized", at: s.finalizedAt });
+  if (ts.tourManager) history.push({ stage: "signed", at: ts.tourManager });
+  if (ts.owner) history.push({ stage: "finalized", at: ts.owner });
   if (s.paidAt) history.push({ stage: "paid", at: s.paidAt });
   return history.sort((a, b) => a.at.getTime() - b.at.getTime());
 }

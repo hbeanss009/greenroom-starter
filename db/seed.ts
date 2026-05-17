@@ -755,6 +755,9 @@ function settlementTimestamps(stage: SettlementStage, showDate: Date) {
     | "draftedAt"
     | "submittedAt"
     | "reviewStartedAt"
+    | "agentReviewedAt"
+    | "tourManagerSignedAt"
+    | "ownerSignedAt"
     | "signedAt"
     | "disputedAt"
     | "revisedAt"
@@ -786,8 +789,13 @@ function settlementTimestamps(stage: SettlementStage, showDate: Date) {
   if (stageIndex === -1) return ts; // voided — only draftedAt
 
   if (stageIndex >= 1) ts.submittedAt = addHours(showDate, 18);
-  if (stageIndex >= 2) ts.reviewStartedAt = addHours(showDate, 30);
+  if (stageIndex >= 2) {
+    ts.reviewStartedAt = addHours(showDate, 30);
+    ts.agentReviewedAt = addHours(showDate, 30);
+  }
   if (stage === "signed" || (stageIndex >= 3 && stage !== "disputed")) {
+    ts.tourManagerSignedAt = addHours(showDate, 48);
+    ts.ownerSignedAt = addHours(showDate, 60);
     ts.signedAt = addHours(showDate, 60);
   }
   // Disputed path: set disputedAt for any settlement that went through dispute.
@@ -1025,6 +1033,9 @@ async function main() {
         draftedAt: ts.draftedAt,
         submittedAt: ts.submittedAt,
         reviewStartedAt: ts.reviewStartedAt,
+        agentReviewedAt: ts.agentReviewedAt,
+        tourManagerSignedAt: ts.tourManagerSignedAt,
+        ownerSignedAt: ts.ownerSignedAt,
         signedAt: ts.signedAt,
         disputedAt: ts.disputedAt,
         revisedAt: ts.revisedAt,
@@ -1415,6 +1426,8 @@ async function main() {
     draftedAt: new Date("2025-03-15T02:00:00"),
     submittedAt: new Date("2025-03-15T11:00:00"),
     reviewStartedAt: new Date("2025-03-16T09:00:00"),
+    agentReviewedAt: new Date("2025-03-16T09:00:00"),
+    tourManagerSignedAt: new Date("2025-03-17T14:00:00"),
     disputedAt: new Date("2025-03-18T14:00:00"),
     completedAt: new Date("2025-03-18T14:00:00"),
     completedByUserId: MARIANA_ID,

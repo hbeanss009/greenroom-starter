@@ -24,26 +24,90 @@
  *   - comps that count toward gross
  *
  * For unsupported deals, the tool returns { supported: false } and the UI
- * shows the "this deal type isn't yet supported" empty state. About 82% of
- * Greenroom's customers default to spreadsheets because of this.
+ * shows an error state with the reason.
  */
 
-import type { Deal, Expense, TicketSale, Bonus } from "@/db/schema";
+import type { Deal, Expense, TicketSale, Bonus, Recoup } from "@/db/schema";
+import { parseBonusesFromDealNotes } from "@/lib/parseDealNotes";
+
+const EXPENSE_CATEGORY_LABELS: Record<Expense["category"], string> = {
+  production: "Production",
+  sound: "Sound",
+  lights: "Lights",
+  hospitality: "Hospitality",
+  marketing: "Marketing",
+  backline: "Backline",
+  security: "Security",
+  other: "Other",
+};
+
+export type VsSettlementOption = {
+  number: number;
+  title: string;
+  amount: number;
+  lines?: string[];
+};
+
+export type NetOfNetWorksheet = {
+  totalFees: number;
+  netBoxOffice: number;
+  passThruTotal: number;
+  cappedExpenses: number;
+  venueAbsorbed: number;
+  expenseCap: number | null;
+  expenseCapNote: string | undefined;
+  netAfterExpenses: number;
+  percentage: number;
+  percentagePayout: number;
+  hasGuarantee: boolean;
+  bonusLines: { label: string; amount: number }[];
+};
+
+export type DoorWorksheet = {
+  totalFees: number;
+  passThruTotal: number;
+  cappedExpenses: number;
+  venueAbsorbedExpenses: number;
+  expenseCap: number | null;
+  expenseCapNote: string | undefined;
+  bonusLines: { label: string; amount: number }[];
+  venueAbsorbedFees: number;
+  venueKeepsBarNote: string;
+};
+
+export type VsWorksheet = {
+  adjustedGross: number;
+  totalFees: number;
+  cappedExpenses: number;
+  expenseBreakdown: string;
+  netAfterExpenses: number;
+  options: VsSettlementOption[];
+  winningOption: VsSettlementOption;
+  highestBeforeRecoup: number;
+  agreedRecoupTotal: number;
+  recoupLines: {
+    label: string;
+    amount: number;
+    category: Recoup["category"];
+  }[];
+  compareHeading: string;
+};
 
 export type SettlementCalculation =
   | {
       supported: true;
+      worksheetLayout: "standard" | "vs" | "percentage_of_net" | "door";
       grossBoxOffice: number;
       netBoxOffice: number;
       totalExpenses: number;
       totalToArtist: number;
       steps: { label: string; value: number; note?: string }[];
       finalFormula: string;
-      // Bonuses that were applied. Empty array if no bonuses on the deal,
-      // or if no bonuses triggered.
       bonusesApplied: { label: string; amount: number; reason: string }[];
-      // Bonuses that exist on the deal but didn't trigger (helpful context).
       bonusesNotTriggered: { label: string; amount: number; reason: string }[];
+      vsWorksheet?: VsWorksheet;
+      netOfNetWorksheet?: NetOfNetWorksheet;
+      doorWorksheet?: DoorWorksheet;
     }
   | {
       supported: false;
@@ -55,8 +119,7 @@ interface CalcInput {
   deal: Deal;
   ticketSales: TicketSale[];
   expenses: Expense[];
-  // Capacity is needed to evaluate sellout bonuses. Optional — if omitted,
-  // sellout bonuses are reported as "can't determine".
+  recoups?: Recoup[];
   venueCapacity?: number;
   ticketsSold?: number;
 }
@@ -71,8 +134,341 @@ export function parseBonuses(deal: Deal): Bonus[] {
   }
 }
 
+function formatExpenseBreakdown(passThru: Expense[]): string {
+  if (passThru.length === 0) return "";
+  return passThru
+    .map(
+      (e) =>
+        `${EXPENSE_CATEGORY_LABELS[e.category]} $${e.amount.toLocaleString("en-US", { maximumFractionDigits: 0 })}`,
+    )
+    .join(" + ");
+}
+
+function buildExpenseCapNote(
+  passThru: Expense[],
+  passThruTotal: number,
+  cappedExpenses: number,
+  expenseCap: number | null,
+): string | undefined {
+  if (passThru.length === 0) return undefined;
+  const breakdown = formatExpenseBreakdown(passThru);
+  if (expenseCap == null || passThruTotal <= expenseCap) {
+    return breakdown ? `(${breakdown})` : undefined;
+  }
+  const absorbed = passThruTotal - cappedExpenses;
+  return `(Total expenses were $${passThruTotal.toLocaleString()} — ${breakdown} — but cap is $${expenseCap.toLocaleString()}. Venue absorbs remaining $${absorbed.toLocaleString()})`;
+}
+
+function buildDoorExpenseCapNote(
+  passThru: Expense[],
+  passThruTotal: number,
+  cappedExpenses: number,
+  expenseCap: number | null,
+): string | undefined {
+  if (passThru.length === 0) return undefined;
+  const breakdown = formatExpenseBreakdown(passThru);
+  if (expenseCap == null || passThruTotal <= expenseCap) {
+    return breakdown ? `(${breakdown})` : undefined;
+  }
+  const absorbed = passThruTotal - cappedExpenses;
+  return `(Actual expenses were $${passThruTotal.toLocaleString()} — ${breakdown} — Cap is $${expenseCap.toLocaleString()}. Venue absorbs the remaining $${absorbed.toLocaleString()} entirely)`;
+}
+
+function calculateDoorSettlement(
+  deal: Deal,
+  grossBoxOffice: number,
+  totalFees: number,
+  passThruExpenses: Expense[],
+): Extract<SettlementCalculation, { supported: true }> {
+  const passThruTotal = passThruExpenses.reduce((s, e) => s + e.amount, 0);
+  const expenseCap = deal.expenseCap ?? null;
+  const cappedExpenses = Math.min(
+    passThruTotal,
+    expenseCap ?? Infinity,
+  );
+  const venueAbsorbedExpenses = Math.max(0, passThruTotal - cappedExpenses);
+
+  const parsedBonuses = parseBonusesFromDealNotes(deal.dealNotesFreetext);
+  const bonusLines: { label: string; amount: number }[] = [];
+  const bonusesNotTriggered: { label: string; amount: number; reason: string }[] =
+    [];
+
+  for (const bonus of parsedBonuses) {
+    if (bonus.type === "gross_threshold") {
+      if (grossBoxOffice >= bonus.threshold) {
+        bonusLines.push({ label: bonus.label, amount: bonus.amount });
+      } else {
+        bonusesNotTriggered.push({
+          label: bonus.label,
+          amount: bonus.amount,
+          reason: `Gross $${grossBoxOffice.toLocaleString()} < $${bonus.threshold.toLocaleString()}`,
+        });
+      }
+    } else if (bonus.type === "walkout") {
+      bonusesNotTriggered.push({
+        label: bonus.label,
+        amount: 0,
+        reason: "Walkout pots apply to vs deals — not added on door deals",
+      });
+    }
+  }
+
+  const bonusTotal = bonusLines.reduce((s, b) => s + b.amount, 0);
+  const artistDoorShare = Math.max(0, grossBoxOffice - cappedExpenses);
+  const totalToArtist = artistDoorShare + bonusTotal;
+
+  const likelyTicketLoss = totalFees + passThruTotal > grossBoxOffice;
+  const venueKeepsBarNote = likelyTicketLoss
+    ? "This show likely lost the venue money on ticket revenue alone. Bar revenue is what makes it viable."
+    : "Bar & F&B revenue stays with the venue — not part of this settlement.";
+
+  const doorWorksheet: DoorWorksheet = {
+    totalFees,
+    passThruTotal,
+    cappedExpenses,
+    venueAbsorbedExpenses,
+    expenseCap,
+    expenseCapNote: buildDoorExpenseCapNote(
+      passThruExpenses,
+      passThruTotal,
+      cappedExpenses,
+      expenseCap,
+    ),
+    bonusLines,
+    venueAbsorbedFees: totalFees,
+    venueKeepsBarNote,
+  };
+
+  return {
+    supported: true,
+    worksheetLayout: "door",
+    grossBoxOffice,
+    netBoxOffice: grossBoxOffice - totalFees,
+    totalExpenses: passThruTotal,
+    totalToArtist,
+    steps: [],
+    finalFormula: `door gross − capped expenses = ${totalToArtist.toFixed(2)}`,
+    bonusesApplied: bonusLines.map((b) => ({
+      label: b.label,
+      amount: b.amount,
+      reason: "From deal notes",
+    })),
+    bonusesNotTriggered,
+    doorWorksheet,
+  };
+}
+
+function calculateNetOfNetSettlement(
+  deal: Deal,
+  grossBoxOffice: number,
+  totalFees: number,
+  netBoxOffice: number,
+  passThruExpenses: Expense[],
+): Extract<SettlementCalculation, { supported: true }> {
+  const pct = deal.percentage ?? 0;
+  const passThruTotal = passThruExpenses.reduce((s, e) => s + e.amount, 0);
+  const expenseCap = deal.expenseCap ?? null;
+  const cappedExpenses = Math.min(
+    passThruTotal,
+    expenseCap ?? Infinity,
+  );
+  const venueAbsorbed = Math.max(0, passThruTotal - cappedExpenses);
+  const netAfterExpenses = Math.max(0, netBoxOffice - cappedExpenses);
+  const percentagePayout = netAfterExpenses * pct;
+
+  const parsedBonuses = parseBonusesFromDealNotes(deal.dealNotesFreetext);
+  const bonusLines: { label: string; amount: number }[] = [];
+  const bonusesNotTriggered: { label: string; amount: number; reason: string }[] =
+    [];
+
+  for (const bonus of parsedBonuses) {
+    if (bonus.type === "gross_threshold") {
+      if (grossBoxOffice >= bonus.threshold) {
+        bonusLines.push({ label: bonus.label, amount: bonus.amount });
+      } else {
+        bonusesNotTriggered.push({
+          label: bonus.label,
+          amount: bonus.amount,
+          reason: `Gross $${grossBoxOffice.toLocaleString()} < $${bonus.threshold.toLocaleString()}`,
+        });
+      }
+    } else if (bonus.type === "walkout") {
+      bonusesNotTriggered.push({
+        label: bonus.label,
+        amount: 0,
+        reason: "Walkout pots apply to vs deals — not added on % of net",
+      });
+    }
+  }
+
+  const bonusTotal = bonusLines.reduce((s, b) => s + b.amount, 0);
+  const hasGuarantee =
+    deal.guaranteeAmount != null && deal.guaranteeAmount > 0;
+  const totalToArtist =
+    percentagePayout + bonusTotal;
+
+  const netOfNetWorksheet: NetOfNetWorksheet = {
+    totalFees,
+    netBoxOffice,
+    passThruTotal,
+    cappedExpenses,
+    venueAbsorbed,
+    expenseCap,
+    expenseCapNote: buildExpenseCapNote(
+      passThruExpenses,
+      passThruTotal,
+      cappedExpenses,
+      expenseCap,
+    ),
+    netAfterExpenses,
+    percentage: pct,
+    percentagePayout,
+    hasGuarantee,
+    bonusLines,
+  };
+
+  return {
+    supported: true,
+    worksheetLayout: "percentage_of_net",
+    grossBoxOffice,
+    netBoxOffice,
+    totalExpenses: passThruTotal,
+    totalToArtist,
+    steps: [],
+    finalFormula: `${(pct * 100).toFixed(0)}% × net after expenses = ${totalToArtist.toFixed(2)}`,
+    bonusesApplied: bonusLines.map((b) => ({
+      label: b.label,
+      amount: b.amount,
+      reason: "From deal notes",
+    })),
+    bonusesNotTriggered,
+    netOfNetWorksheet,
+  };
+}
+
+function calculateVsSettlement(
+  deal: Deal,
+  grossBoxOffice: number,
+  totalFees: number,
+  netBoxOffice: number,
+  passThruExpenses: Expense[],
+  recoups: Recoup[],
+): Extract<SettlementCalculation, { supported: true }> {
+  const guarantee = deal.guaranteeAmount ?? 0;
+  const pct = deal.percentage ?? 0;
+  const basis = deal.percentageBasis ?? "net";
+  const passThruTotal = passThruExpenses.reduce((s, e) => s + e.amount, 0);
+  const cappedExpenses = Math.min(
+    passThruTotal,
+    deal.expenseCap ?? Infinity,
+  );
+  const adjustedGross = grossBoxOffice - totalFees;
+  const netAfterExpenses = Math.max(0, adjustedGross - cappedExpenses);
+
+  const options: VsSettlementOption[] = [
+    {
+      number: 1,
+      title: "Guarantee",
+      amount: guarantee,
+    },
+  ];
+
+  if (basis === "gross") {
+    options.push({
+      number: 2,
+      title: `${(pct * 100).toFixed(0)}% of gross`,
+      amount: grossBoxOffice * pct,
+    });
+  } else {
+    options.push({
+      number: 2,
+      title: `${(pct * 100).toFixed(0)}% of net`,
+      amount: netAfterExpenses * pct,
+    });
+  }
+
+  const parsedBonuses = parseBonusesFromDealNotes(deal.dealNotesFreetext);
+  let nextOption = 3;
+  for (const bonus of parsedBonuses) {
+    if (bonus.type === "walkout") {
+      const amount = Math.max(0, grossBoxOffice - bonus.threshold);
+      options.push({
+        number: nextOption,
+        title: "Walkout pot",
+        amount,
+        lines: [
+          `100% of gross above $${bonus.threshold.toLocaleString()}`,
+          `$${grossBoxOffice.toLocaleString()} - $${bonus.threshold.toLocaleString()}`,
+        ],
+      });
+      nextOption++;
+    } else if (bonus.type === "gross_threshold") {
+      const triggered = grossBoxOffice >= bonus.threshold;
+      options.push({
+        number: nextOption,
+        title: bonus.label,
+        amount: triggered ? bonus.amount : 0,
+        lines: triggered
+          ? [`Gross ${grossBoxOffice.toLocaleString()} > $${bonus.threshold.toLocaleString()}`]
+          : [`Gross ${grossBoxOffice.toLocaleString()} ≤ $${bonus.threshold.toLocaleString()}`],
+      });
+      nextOption++;
+    }
+  }
+
+  const winningOption = options.reduce((best, o) =>
+    o.amount > best.amount ? o : best,
+  );
+  const highestBeforeRecoup = winningOption.amount;
+
+  const agreedRecoups = recoups.filter((r) => r.status === "agreed");
+  const agreedRecoupTotal = agreedRecoups.reduce((s, r) => s + r.amount, 0);
+  const totalToArtist = highestBeforeRecoup - agreedRecoupTotal;
+
+  const compareHeading =
+    options.length === 2
+      ? "Calculate both and compare"
+      : "Calculate all three and compare";
+
+  const vsWorksheet: VsWorksheet = {
+    adjustedGross,
+    totalFees,
+    cappedExpenses,
+    expenseBreakdown: formatExpenseBreakdown(passThruExpenses),
+    netAfterExpenses,
+    options,
+    winningOption,
+    highestBeforeRecoup,
+    agreedRecoupTotal,
+    recoupLines: agreedRecoups.map((r) => ({
+      label: r.label,
+      amount: r.amount,
+      category: r.category,
+    })),
+    compareHeading,
+  };
+
+  const winnerLabel =
+    options.length === 2 ? "Highest of the two" : "Highest of the three";
+
+  return {
+    supported: true,
+    worksheetLayout: "vs",
+    grossBoxOffice,
+    netBoxOffice,
+    totalExpenses: passThruTotal,
+    totalToArtist,
+    steps: [],
+    finalFormula: `${winnerLabel} → Option ${winningOption.number} − recoups = ${totalToArtist.toFixed(2)}`,
+    bonusesApplied: [],
+    bonusesNotTriggered: [],
+    vsWorksheet,
+  };
+}
+
 export function calculateSettlement(input: CalcInput): SettlementCalculation {
-  const { deal, ticketSales, expenses, venueCapacity, ticketsSold } = input;
+  const { deal, ticketSales, expenses, recoups = [], venueCapacity, ticketsSold } =
+    input;
 
   const grossBoxOffice = ticketSales.reduce((sum, t) => sum + t.gross, 0);
   const totalFees = ticketSales.reduce((sum, t) => sum + t.fees, 0);
@@ -83,6 +479,54 @@ export function calculateSettlement(input: CalcInput): SettlementCalculation {
 
   const tickets =
     ticketsSold ?? ticketSales.reduce((sum, t) => sum + (t.qty ?? 0), 0);
+  const passThruExpenses = expenses.filter((e) => !e.absorbedByVenue);
+
+  // ---------- vs deal ----------
+  if (deal.dealType === "vs") {
+    if (deal.guaranteeAmount == null || deal.percentage == null) {
+      return {
+        supported: false,
+        reason: "Vs deal is missing a guarantee or percentage.",
+        dealType: deal.dealType,
+      };
+    }
+    return calculateVsSettlement(
+      deal,
+      grossBoxOffice,
+      totalFees,
+      netBoxOffice,
+      passThruExpenses,
+      recoups,
+    );
+  }
+
+  // ---------- door deal ----------
+  if (deal.dealType === "door") {
+    return calculateDoorSettlement(
+      deal,
+      grossBoxOffice,
+      totalFees,
+      passThruExpenses,
+    );
+  }
+
+  // ---------- percentage of net ----------
+  if (deal.dealType === "percentage_of_net") {
+    if (deal.percentage == null) {
+      return {
+        supported: false,
+        reason: "Percentage-of-net deal is missing a percentage.",
+        dealType: deal.dealType,
+      };
+    }
+    return calculateNetOfNetSettlement(
+      deal,
+      grossBoxOffice,
+      totalFees,
+      netBoxOffice,
+      passThruExpenses,
+    );
+  }
 
   // ---------- flat guarantee ----------
   if (deal.dealType === "flat") {
@@ -101,6 +545,7 @@ export function calculateSettlement(input: CalcInput): SettlementCalculation {
 
     return {
       supported: true,
+      worksheetLayout: "standard",
       grossBoxOffice,
       netBoxOffice,
       totalExpenses,
@@ -143,6 +588,7 @@ export function calculateSettlement(input: CalcInput): SettlementCalculation {
 
     return {
       supported: true,
+      worksheetLayout: "standard",
       grossBoxOffice,
       netBoxOffice,
       totalExpenses,
@@ -181,8 +627,7 @@ export function calculateSettlement(input: CalcInput): SettlementCalculation {
     supported: false,
     dealType: deal.dealType,
     reason:
-      `${friendlyName[deal.dealType]} deals aren't supported in the in-app tool yet. ` +
-      `Power users at venues like The Crescent default to spreadsheets for these.`,
+      `${friendlyName[deal.dealType]} deals aren't supported in the in-app tool yet.`,
   };
 }
 
