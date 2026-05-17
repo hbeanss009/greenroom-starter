@@ -1,0 +1,9 @@
+#this file has the list of features I want to build
+
+Based on the above feedback and data, I would build the following features to enable settlement calculation for all kinds of deals - 
+
+1. Extend the in-app tool, settlement calculator to do the math for all kinds of deals, enable this calculation line-by-line in the settlement worksheet tab in settlement tool. 
+2. Breakdown the expenses line item further to include all kinds of expenses, so every line is traceable to origin. 
+3. Include a detailed breakdown and calculation of gross and net calculation for ticket sales in the settlement worksheet.  
+4. Every line on the settlement tool should be clickable and when clicked on should take the user to the respective price line in the show view (previous screen). 
+5.  Additional steps in the settlement lifecycle - since the agent has also requested to be able to preview before the tour manager signs off, additional review steps with the stakeholders in the settlement lifecycle. 
